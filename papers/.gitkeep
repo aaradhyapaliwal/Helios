@@ -1,0 +1,18 @@
+This directory exists so the repo has somewhere to put PDFs.
+
+    HELIOS_PAPERS_DIR -> papers/        the one corpus the service scans on boot
+
+Only `*.pdf` here is read, so this file is invisible to the pipeline. It is committed for
+one reason: `.gitignore` ignores `papers/*.pdf`, and a directory with nothing in it is not
+a thing git can store. Without this file, a fresh clone has no papers/ directory at all and
+the Dockerfile's `COPY papers/ ./papers/` fails at build time.
+
+Why the PDFs are ignored: the corpus is the private part of this project. `data/` holds the
+embeddings of these same documents, and both stay out of the repo for the same reason -- a
+repo is not where someone else's paper goes. So:
+
+  * Locally, drop your PDFs here and run `python -m web.app`, or `POST /upload`.
+  * In a container, either build from a working copy that has real PDFs in it (the image
+    carries whatever is in the directory at build time), or seed a running service with
+    `POST /upload` and point `HELIOS_DATA_DIR` at a mounted volume so it survives a restart.
+  * Do not commit a paper to make "the demo look full" unless it is yours to publish.

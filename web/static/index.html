@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HELIOS</title>
+<meta name="description" content="Private research assistant. Same engine as the desktop overlay.">
+<link rel="stylesheet" href="/static/helios.css">
+</head>
+<body data-state="OFFLINE">
+
+<div class="shell">
+
+  <header class="top">
+    <div class="brand">
+      <span class="wordmark">Hel<span>i</span>os</span>
+      <span class="pill" id="pill" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span><span id="pill-text">OFFLINE</span>
+      </span>
+    </div>
+
+    <dl class="stats">
+      <div class="stat"><dt>Papers</dt><dd id="stat-documents">–</dd></div>
+      <div class="stat"><dt>Chunks</dt><dd id="stat-chunks">–</dd></div>
+      <div class="stat"><dt>Model</dt><dd id="stat-model">–</dd></div>
+      <div class="stat"><dt>Uptime</dt><dd id="stat-uptime">–</dd></div>
+    </dl>
+
+    <span class="link" id="link" data-connected="false">
+      <span class="beacon" aria-hidden="true"></span><span id="link-text">connecting…</span>
+    </span>
+  </header>
+
+  <main class="chat">
+    <!-- Not decorative: each bar measures one band of the audio HELIOS is playing, 0-4 kHz.
+         Hidden from assistive tech only while nothing is playing, which is what the bars'
+         idle state means; app.js updates aria-hidden along with the first measured frame. -->
+    <figure class="meter" id="meter" aria-hidden="true" aria-label="Spectrum of the answer being spoken, low to high">
+      <figcaption id="meter-caption">spectrum · idle</figcaption>
+      <div class="bars" id="bars">
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+      </div>
+    </figure>
+
+    <div class="stream" id="stream">
+      <p class="hint" id="hint">
+        Ask about what is in <b>papers/</b>. Answers cite the passage they came from —
+        click a citation to read it. The corpus is shared with every client of this
+        service, including the desktop overlay.
+      </p>
+    </div>
+
+    <div class="composer">
+      <form class="ask" id="ask-form">
+        <input id="ask-input" type="search" maxlength="500" autocomplete="off"
+               placeholder="Ask your papers something…" aria-label="Question">
+        <button class="btn btn--primary" id="ask-btn" type="submit">Ask</button>
+      </form>
+
+      <div class="tools">
+        <button class="btn btn--mic" id="btn-mic" type="button" aria-pressed="false">Ask by voice</button>
+        <label class="toggle"><input type="checkbox" id="opt-speak"> Speak answers</label>
+        <button class="btn" id="btn-reindex" type="button">Reindex papers/</button>
+        <button class="btn btn--danger" id="btn-clear" type="button">Clear history</button>
+        <span id="followup" class="badge" data-on="false">follow-up closed</span>
+      </div>
+
+      <p class="step" id="step" data-live="false" aria-live="polite"></p>
+    </div>
+  </main>
+
+  <aside class="side">
+    <section class="panel" aria-labelledby="h-library">
+      <h2 id="h-library">Library</h2>
+      <div class="dropzone" id="dropzone">
+        Drop a PDF anywhere on this page, or pick one.
+        <input type="file" id="file-input" accept="application/pdf" multiple>
+      </div>
+      <ul class="files" id="files"></ul>
+    </section>
+
+    <section class="panel" aria-labelledby="h-activity">
+      <h2 id="h-activity">Service activity</h2>
+      <ul class="log" id="log"></ul>
+    </section>
+
+    <section class="panel" aria-labelledby="h-history">
+      <h2 id="h-history">Recent questions</h2>
+      <div class="history" id="history"></div>
+    </section>
+  </aside>
+
+</div>
+
+<div class="dragveil" id="dragveil" hidden>Drop the PDF to index it</div>
+<div class="toast" id="toast" hidden role="alert"></div>
+
+<script src="/static/app.js" type="module"></script>
+</body>
+</html>

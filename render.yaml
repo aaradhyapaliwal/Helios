@@ -1,0 +1,67 @@
+# Render Blueprint for HELIOS -- one web service, built from the Dockerfile.
+#
+# This is the shape of the deployment. The honest caveats are in the comments next to
+# each thing that hurts, and in README.md; read those before you click Deploy.
+#
+#   * plan: free spins down after ~15 minutes with no traffic, and the next request
+#     waits ~30-60s for a cold start (ChromaDB + the embedding model have to load again).
+#   * filesystems here are ephemeral: every /upload is gone when the instance restarts,
+#     because HELIOS_DATA_DIR is inside the container and nothing mounts it. See the
+#     commented `disk:` block below and the README for what it actually costs.
+#   * the model is NOT in here. HELIOS_OLLAMA_URL points outside the container, and a
+#     Render container cannot reach your laptop. If you leave the var unset, retrieval
+#     and uploads work and /ask answers 503 saying which URL it tried.
+
+services:
+  - type: web
+    name: helios
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    # region: frankfurt   # oregon is the default; change only if you want it nearer you
+    envVars:
+      - key: HELIOS_VOICE
+        value: "0"       # no Whisper in the free 512 MB. Voice lives on the laptop overlay.
+      - key: HELIOS_MODEL_SLOTS
+        value: "1"       # one answer at a time; a second one just queues anyway
+      - key: HELIOS_MODEL_WAIT
+        value: "20"
+      - key: HELIOS_OLLAMA_TIMEOUT
+        value: "60"
+      # Point this at an Ollama this container can actually connect to. Your laptop's
+      # localhost:11434 is not one, and a Render container cannot be reached FROM a
+      # private network either. Leave commented to run retrieval-only.
+      # - key: HELIOS_OLLAMA_URL
+      #   value: "http://YOUR-REMOTE-OLLAMA-HOST:11434/api/chat"
+      # - key: HELIOS_OLLAMA_MODEL
+      #   value: "llama3.2:3b"
+
+    # Render's Persistent Disk, if you want the corpus to survive a restart. Render
+    # attaches disks to PAID instances only, so on `plan: free` this key is refused --
+    # which is why the free shape above lets uploads evaporate. Price is $0.25 per GB
+    # per month. Note that a free deploy also starts with an empty corpus: the build
+    # context is the GitHub repo, and .gitignore keeps papers/*.pdf out of it. Until you
+    # POST /upload, GET /corpus reports zero documents -- that is expected, not a failure.
+    #
+    # To use it, upgrade `plan` to a paid one and uncomment, keeping the `disk:` key a
+    # sibling of `envVars` (singular `disk:`, one per service):
+    #
+    # disk:
+    #   name: helios-data
+    #   mountPath: /opt/helios
+    #   sizeGB: 10          # the Blueprint default; a corpus needs far less than this
+    #
+    # Mount a subdirectory, not a documented system path: Render forbids mounting exactly
+    # at /, /opt, /home, /etc, /opt/render and a few others, though a path *under* them
+    # is fine. Then point the service inside the mount, one level down, so the disk holds
+    # both stores:
+    #   - key: HELIOS_DATA_DIR
+    #     value: /opt/helios/chroma
+    #   - key: HELIOS_PAPERS_DIR
+    #     value: /opt/helios/papers
+    #
+    # Two cautions before you pay. Upload something disposable first and check it is
+    # still there after a redeploy -- if the mount did not bind, the service wrote to the
+    # ephemeral layer and the upload is gone. And a disk belongs to the whole service, not
+    # to one instance: it carries a single chroma.sqlite3, so it does not unlock a second
+    # replica. Do not point a second web service at the same disk.

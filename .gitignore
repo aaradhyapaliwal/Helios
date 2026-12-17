@@ -1,0 +1,73 @@
+# ---------------------------------------------------------------- what this file is for
+# HELIOS touches three kinds of thing that are not source: your corpus, your query
+# history, and the machine-specific junk of running Python on a desktop. Only the last
+# group is "junk" in the usual sense. The first two are the reason this file exists.
+
+.venv/
+.venv*/
+venv/
+env/
+
+# The corpus index and everything derived from it. chroma.sqlite3 holds the full text of
+# your papers (that is the whole point of it); history.sqlite3 holds every question you
+# asked and what HELIOS said back. Neither belongs in a repo, public or otherwise.
+# The -wal / -shm siblings are not decorative: sqlite leaves them next to the database
+# while it runs, and a -wal can hold rows the main file has not absorbed yet.
+data/
+*.sqlite3
+*.db
+*.db-wal
+*.sqlite3-wal
+*.sqlite3-shm
+
+# The PDFs themselves. Not ignored because they are noise -- because a repo is not where
+# someone else's paper goes, and because the corpus you actually use is private. The
+# directory is kept (papers/.gitkeep) so a fresh clone has somewhere to put PDFs and so
+# `COPY papers/ ./papers/` in the Dockerfile still finds a directory to copy. Seed it
+# locally, or with POST /upload. See papers/.gitkeep.
+papers/*.pdf
+
+# Hugging Face caches. sentence-transformers (all-MiniLM-L6-v2) and faster-whisper
+# (base.en) both download model weights on first use. By default they land in your user
+# directory, not here -- but the moment anyone sets HF_HOME or HOME inside the project,
+# several hundred MB of weights appear inside the repo, and a repo is not a model host.
+.cache/
+.huggingface/
+models/
+
+# Recordings: from mic tests (src/audio_listener.py writes recorded.wav), from /voice
+# debugging, from /tts probes. Not corpus, not code, regenerates on demand.
+*.wav
+*.mp3
+
+# Editors and scratch space.
+.idea/
+.vscode/
+*.iml
+.scratch/
+
+# Runtime noise.
+*.log
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Python's own leftovers.
+__pycache__/
+*.pyc
+*.pyo
+
+# Local env. A .env with a real HELIOS_OLLAMA_URL is a credential-shaped thing: it can
+# name a server only you should reach, and on Render the same variable is a secret too.
+# .env.example is the one that is meant to be read by other people.
+.env
+.env.*
+!.env.example
+
+# Per-machine OS clutter.
+.DS_Store
+Thumbs.db
+desktop.ini

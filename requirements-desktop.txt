@@ -1,0 +1,25 @@
+# The desktop side: what `python main.py` needs. Install this only on the machine
+# with the microphone and the screen -- never in a container.
+#
+# There is no engine here. Step 3 moved retrieval, transcription and the model to the
+# service (requirements.txt), so this file is a network client plus a window:
+#
+#   main.py                     -> web/client.py + src/audio_listener.py + src/speaker.py
+#   web/client.py               -> httpx (REST) and websockets (the /events feed)
+#   src/audio_listener.py       -> sounddevice (capture) and numpy (the ring buffer)
+#   src/speaker.py              -> pygame, imported lazily: a machine with no audio
+#                                  device still answers, it just does not talk
+#   src/hud.py, src/state_bridge.py -> PySide6
+#
+# src/config.py is imported by main.py (FOLLOWUP_WINDOW_SECONDS) and imports nothing
+# heavy, so the overlay needs no chromadb, no torch, no faster-whisper. That is the point
+# of the split: a laptop drives a server instead of carrying a second copy of it.
+#
+# Point it at the service with HELIOS_BASE_URL (default http://127.0.0.1:5178).
+
+httpx==0.29.0
+websockets==17.4
+sounddevice==0.5.6
+numpy==2.4.6
+pygame==2.6.1
+PySide6==6.12.1

@@ -1,0 +1,29 @@
+# The web service: what `python -m web.app` needs. This is what a container installs.
+#
+# The pins are the versions this runs on, not the versions someone guessed at. Two of
+# these used to be missing entirely -- fastapi and uvicorn were installed as a side
+# effect of something else -- which is the kind of gap that shows up as "worked on my
+# machine, ModuleNotFoundError in the container".
+
+# --- service
+fastapi==0.168.1
+uvicorn==0.56.0
+starlette==1.10.0
+python-multipart==0.0.34   # UploadFile in /upload and /voice
+pydantic==2.14.4
+anyio==4.16.0              # model-slot semaphore and the mutation locks
+numpy==2.4.6
+
+# --- Stage 4: documents and retrieval
+pypdf==7.3.1
+pdfplumber==0.11.11
+sentence-transformers==6.3.0
+chromadb==1.5.9
+
+# --- Stage 2: speech to text. Skippable at runtime with HELIOS_VOICE=0, but the import
+# lives in src/core.py, so this file still has to install it or the service will not
+# start at all. faster-whisper runs on ctranslate2 (int8, no torch of its own).
+faster-whisper==1.2.1
+
+# --- Stage 6: text to speech
+edge-tts==7.4.2

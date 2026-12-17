@@ -1,0 +1,21 @@
+# The build context is uploaded to the platform before anything builds. Without this
+# file, .venv (hundreds of MB of wheels for PySide6, CUDA torch, sounddevice) gets
+# uploaded on every deploy -- and none of it is used, because the image installs its
+# own dependencies.
+.venv/
+.git/
+.idea/
+.scratch/
+__pycache__/
+*.pyc
+
+# Your corpus data and any recordings. The image must not carry a copy of your history:
+# a container image is shareable, these files are not.
+data/
+*.wav
+*.mp3
+
+# Docs and desktop-only manifests: useful in the repo, useless inside the image.
+requirements-desktop.txt
+README.md
+render.yaml

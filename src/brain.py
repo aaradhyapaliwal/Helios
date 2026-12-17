@@ -1,0 +1,150 @@
+"""Stage 5: the model call, and the two ways Helios is allowed to phrase an answer.
+
+The settings used to live here as their own copies of OLLAMA_URL and the model name,
+while config.py held the authoritative ones. When those two drift you get a model
+that answers from a different Ollama instance than the one you are watching, and no
+error to tell you so. Both values now come from config.py; the names are re-exported
+only so `from src.brain import MODEL` keeps working.
+
+Two prompts because the same answer reaches Helios through two doors that want
+opposite things. A voice answer has to read as speech -- no bullets, no headings,
+three sentences -- and the old prompt enforced exactly that. A web answer that
+follows the same rules is worse than useless: it drops the citations the reader
+came for and flattens a four-source comparison into a run-on sentence. The core
+picks one per request; see src/core.py.
+
+A typed error for "the model is not there". Ollama used to fail as a raw
+urllib.error.URLError, which reaches an HTTP route as a 500 with no explanation: the
+reader sees "Internal Server Error" and the log says "Connection refused". A deployed
+instance hits this constantly -- the model is not inside the container -- so the
+failure gets a name, carries the URL it tried, and the service turns it into a 503
+that says what to set.
+"""
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+
+from src.config import OLLAMA_MODEL, OLLAMA_TIMEOUT_SECONDS, OLLAMA_URL
+
+MODEL = OLLAMA_MODEL  # re-export: config.py owns the value
+
+# Spoken. Written to be read aloud, which is why markdown is banned outright:
+# an asterisk is a sound Helios would have to make.
+SYSTEM_PROMPT = (
+    "You are HELIOS, an expert research intelligence system. "
+    "Answer directly, conversationally, and concisely so your response "
+    "sounds natural when read aloud. Never use bullet points, headings, "
+    "code fences, or markdown. Three sentences maximum."
+)
+
+# Written. Structured, and told to name the paper each claim came from, because the
+# retrieval results are in the context block with their source labels and the reader
+# can see whether the answer is grounded or invented.
+WEB_SYSTEM_PROMPT = (
+    "You are HELIOS, an expert research intelligence system. "
+    "Answer the question directly, then support it. Use short paragraphs or a brief "
+    "list where structure genuinely helps. Cite the source paper for each claim in "
+    "square brackets using the labels given in the context, for example "
+    "[airport_collision_model.pdf, page 3]. If the context does not answer the "
+    "question, say so plainly and answer from general knowledge instead, clearly "
+    "marked as such. Keep the answer under 200 words."
+)
+
+PROMPTS = {
+    "voice": SYSTEM_PROMPT,
+    "web": WEB_SYSTEM_PROMPT,
+}
+
+# num_predict is a token ceiling, and the two channels need different ones. 200 tokens
+# is roomy for "three sentences maximum" and clips a structured, cited answer around
+# 150 words -- which truncates mid-sentence, the worst possible failure for a page
+# whose whole point is readable citations. The voice number is also the cheaper one,
+# and on a 3B model on CPU the difference is real time you hear as latency.
+MAX_TOKENS = {"voice": 200, "web": 420}
+
+
+class ModelUnavailable(RuntimeError):
+    """Ollama answered nothing useable: refused, timed out, or returned junk.
+
+    Distinct from a bad answer. A bad answer is the model being wrong, which is not
+    this code's problem to report; this is the model being unreachable, which is a
+    configuration problem and should read like one.
+    """
+
+
+def probe(timeout: float = 3.0) -> dict:
+    """Is there a model, and which one. Cheap enough to call at boot.
+
+    Hits GET /api/tags on the same host the chat endpoint is on. The answer goes into
+    GET /stats so a reader can see the configured endpoint rather than guessing whether
+    HELIOS is down or just cut off from its model.
+    """
+    api_root = OLLAMA_URL.rsplit("/api/", 1)[0]
+    try:
+        with urllib.request.urlopen(f"{api_root}/api/tags", timeout=timeout) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 -- the whole point is to not raise
+        return {"reachable": False, "url": OLLAMA_URL, "error": str(exc), "models": []}
+
+    names = [m.get("name", "") for m in data.get("models", [])]
+    return {
+        "reachable": True,
+        "url": OLLAMA_URL,
+        "models": names,
+        "model_present": OLLAMA_MODEL in names,
+    }
+
+
+def ask(
+    query: str,
+    context: str | None = None,
+    model: str = MODEL,
+    system_prompt: str = SYSTEM_PROMPT,
+    num_predict: int = 200,
+) -> str:
+    user_prompt = query
+    if context:
+        user_prompt = f"Context from indexed documents:\n{context}\n\nQuestion: {query}"
+
+    payload = {
+        "model": model,
+        "stream": False,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "options": {"temperature": 0.3, "num_predict": num_predict},
+    }
+
+    request = urllib.request.Request(
+        OLLAMA_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=OLLAMA_TIMEOUT_SECONDS) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except urllib.error.URLError as exc:
+        raise ModelUnavailable(
+            f"cannot reach the model at {OLLAMA_URL}: {exc.reason}. "
+            f"Set HELIOS_OLLAMA_URL to an endpoint this process can actually connect to."
+        ) from exc
+    except TimeoutError as exc:  # urllib raises socket.timeout, an alias of TimeoutError
+        raise ModelUnavailable(
+            f"the model at {OLLAMA_URL} gave up after {OLLAMA_TIMEOUT_SECONDS:.0f}s "
+            f"(HELIOS_OLLAMA_TIMEOUT to change it)."
+        ) from exc
+
+    try:
+        content = data["message"]["content"]
+    except (KeyError, TypeError) as exc:
+        raise ModelUnavailable(f"unexpected reply from {OLLAMA_URL}: {data!r:.200}") from exc
+
+    return content.strip()
+
+
+if __name__ == "__main__":
+    print(ask("Summarise what multi-head attention does in the transformer architecture."))
