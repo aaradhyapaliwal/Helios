@@ -113,7 +113,13 @@ class RagEngine:
             name=COLLECTION_NAME,
             metadata={"hnsw:space": "cosine"},
         )
-        self.embedder = SentenceTransformer(EMBEDDING_MODEL, device="cpu")
+        self._embedder = None
+
+    @property
+    def embedder(self) -> SentenceTransformer:
+        if self._embedder is None:
+            self._embedder = SentenceTransformer(EMBEDDING_MODEL, device="cpu")
+        return self._embedder
 
     def index_file(self, path) -> int:
         stem = path.stem
