@@ -192,6 +192,13 @@ async def lifespan(app: FastAPI):
     state.transcription_lock = anyio.Lock()
     state.started_at = time.time()
 
+    # papers/ is tracked as a directory and gitignored to its contents, so a clone has the
+    # folder but nothing in it. Usually. If HELIOS_PAPERS_DIR points somewhere new, or the
+    # repo arrived as a tarball, the folder does not exist either -- and then the first
+    # upload fails inside a file write instead of landing. Make the one corpus exist before
+    # anything can be asked to write into it. RagEngine does the same for data/.
+    PAPERS_DIR.mkdir(parents=True, exist_ok=True)
+
     # Whisper is loaded because /voice needs it. A deployment that is text-only can skip
     # ~150 MB and a few seconds of startup with HELIOS_VOICE=0.
     load_stt = os.environ.get("HELIOS_VOICE", "1") != "0"

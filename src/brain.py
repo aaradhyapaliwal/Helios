@@ -240,8 +240,25 @@ def ask(
 
     if MODEL_PROVIDER == "openai":
         try:
-            content = data["choices"][0]["message"]["content"]
-        except (KeyError, TypeError, IndexError) as exc:
+            choice = data["choices"][0]
+            message = choice["message"] or {}
+            content = message.get("content") or ""
+            finish = choice.get("finish_reason")
+            if not content.strip():
+                # A reasoning model spends the whole max_tokens ceiling on
+                # message.reasoning and returns message.content empty: HTTP 200, a
+                # well-shaped reply, no answer. The text is in the other field, and
+                # finish_reason says which one -- "length" means the budget ran out
+                # mid-thought, "stop" means the model simply had nothing to say.
+                content = message.get("reasoning") or ""
+            if not content.strip():
+                raise ModelUnavailable(
+                    f"{OLLAMA_MODEL} answered with an empty message at {OLLAMA_URL}"
+                    f"{f' (finish_reason: {finish})' if finish else ''}. "
+                    f"Either the token ceiling ran out before the answer started, or the "
+                    f"model name is not one this account can call."
+                )
+        except (KeyError, TypeError, IndexError, AttributeError) as exc:
             raise ModelUnavailable(f"unexpected reply from {OLLAMA_URL}: {data!r:.200}") from exc
     else:
         try:

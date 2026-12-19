@@ -441,7 +441,13 @@ async function askStream(query) {
         const frame = parseSse(block);
         if (!frame) continue;
         if (frame.event === "done") answer = frame.data;
-        else onStreamFrame(frame);
+        else if (frame.event === "error") {
+          /* web/app.py turns a model failure inside the stream into an `error` frame,
+             because the HTTP status was already sent as 200 when the stream opened. The
+             reason is in this frame or nowhere: dropping it is what made a provider
+             refusal look like a blank bubble. */
+          detail = frame.data?.message ?? "the stream reported a failure with no message.";
+        } else onStreamFrame(frame);
       }
     }
   } catch (error) {
@@ -462,7 +468,7 @@ async function askStream(query) {
   const index = state.messages.indexOf(placeholder);
   if (index !== -1) state.messages.splice(index, 1);
 
-  if (answer) {
+  if (answer?.text) {
     pushMessage({
       kind: "answer",
       text: answer.text,
@@ -474,9 +480,15 @@ async function askStream(query) {
     });
     if (state.speak) speak(answer.text);
   } else {
+    /* Two ways to land here with nothing to show: the stream ended without a `done`,
+       or the model answered with empty text. Both used to render a blank violet card,
+       which reads as "the page is broken" rather than "the model said nothing". Say
+       which one happened, and include the server's reason when it gave one. */
     pushMessage({
       kind: "answer",
-      text: "no answer came back on this stream.",
+      text: detail
+        || (answer ? `the model (${state.stats?.model ?? "configured model"}) returned an empty reply.`
+                   : "no answer came back on this stream."),
       grounded: false,
       details: [],
       at: Date.now(),

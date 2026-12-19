@@ -1,9 +1,29 @@
 # H.E.L.I.O.S.
 
 A private research assistant you can talk to. You give it PDFs; it retrieves from them,
-answers through a local language model, and can speak the answer out loud.
+answers through a language model, and can speak the answer out loud.
 
-It is two programs, not one:
+It runs on your own machine. The papers, the index, the questions and the answers stay
+there, and the only thing that leaves your laptop is the optional text-to-speech request.
+
+## What it does
+
+* **You drop PDFs in `papers/`.** Text is extracted, cleaned, split into ~180-word chunks
+  with 30 words of overlap, embedded with `all-MiniLM-L6-v2`, and stored in a ChromaDB
+  collection on disk.
+* **You ask a question** — typed in the browser, spoken into the browser mic, or spoken to
+  the desktop overlay after saying "helios". The four closest chunks are retrieved by
+  cosine similarity and handed to the model as context, so the answer cites your papers.
+* **Every answer says whether it was grounded.** `grounded: false` means nothing cleared
+  the similarity threshold and the answer came from the model alone. That distinction is
+  on screen, in the API response, and in the history log.
+* **It can talk back.** `edge-tts` renders an answer to mp3; the overlay plays it, the
+  browser page can play it.
+* **Two clients, one brain.** The browser page and the desktop overlay both talk to the
+  same service and both subscribe to the same event stream.
+
+It is not a hosted product, has no accounts, no authentication, and no second user. It is
+one CPU box holding one library.
 
 ```
         ┌───────────────────────────────┐
@@ -36,57 +56,252 @@ about what was asked or answer from different copies of the library. Both client
 
 ## Contents
 
-* [Run it on your machine](#run-it-on-your-machine)
+* [Structure](#structure)
+* [Clone it and make it work](#clone-it-and-make-it-work)
 * [The two things that must be true for answers](#the-two-things-that-must-be-true-for-answers)
 * [Every variable you can set](#every-variable-you-can-set)
 * [The API](#the-api)
 * [The event stream](#the-event-stream)
 * [How it works, module by module](#how-it-works-module-by-module)
 * [Things you can run to check it](#things-you-can-run-to-check-it)
-* [Deploying](#deploying)
+* [The deployed prototype](#the-deployed-prototype)
 * [Serving it to another person](#serving-it-to-another-person)
 * [What is not in the repo, and why](#what-is-not-in-the-repo-and-why)
-* [Repo layout](#repo-layout)
+* [Known limits, stated plainly](#known-limits-stated-plainly)
 
 ---
 
-## Run it on your machine
+## Structure
 
-Needs Python 3.11 and [Ollama](https://ollama.com). The model is not in this repo:
+```
+main.py                  the overlay: mic + window, a client of the service
+serve.py                 container entry point: PORT -> HELIOS_PORT, one worker
+src/
+  core.py                one core: rag + tts + stt, answer(), the progress events
+  router.py              intent routing: quit / chat / ingest / research
+  rag_engine.py          PDF extract, chunk, embed, ChromaDB
+  brain.py               the model call, probe(), ModelUnavailable
+  config.py              every tunable, env-overridable
+  stt_engine.py          faster-whisper base.en, int8, CPU, hotwords
+  wake_gate.py           did the user actually say "helios"
+  tts_engine.py          edge-tts -> mp3 bytes
+  hud.py                 the PySide6 window: pill, 16-bar meter
+  audio_listener.py      sounddevice capture + VAD
+  speaker.py             pygame playback
+  state_bridge.py        bus frames -> HUD state
+web/
+  app.py                 the service: 12 API routes + GET / + /events websocket
+  client.py              what the overlay uses to talk to the service
+  bus.py                 event fan-out, bounded per-client queues
+  store.py               history.sqlite3
+  static/                the browser client: index.html, app.js, helios.css
+papers/                  where you drop PDFs        (gitignored contents, kept directory)
+data/                    ChromaDB + history         (gitignored, never committed, made for you)
+requirements.txt         the service
+requirements-desktop.txt the overlay (PySide6, sounddevice, pygame, httpx, websockets)
+Dockerfile  render.yaml  .dockerignore  .env.example
+ollama/                  a separate, optional Ollama container (Dockerfile + fly.toml)
+```
+
+`src/` is the assistant. `web/` is the service that lets two things use it at once.
+`main.py` and `web/static/` are the two clients. Nothing in `src/` knows about HTTP.
+
+---
+
+## Clone it and make it work
+
+Nine commands, plus one PDF. Tested from a clean checkout, so the order below is the
+order that works — and the failures are written down rather than assumed away.
+
+```bash
+git clone https://github.com/aaradhyapaliwal/Helios.git
+cd Helios
+
+py -3.11 -m venv .venv                  # Windows; see the version warning below
+.venv\Scripts\activate                  # Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+
+ollama pull llama3.2:3b                 # the model is not in this repo
+# put at least one PDF in papers/
+
+python -m web.app                       # http://127.0.0.1:5178
+```
+
+Then open <http://127.0.0.1:5178> in the browser. The rest of this section is what each
+step is doing, what it downloads, and what goes wrong when you skip it.
+
+### 1. Python 3.11, not the newest one you have
+
+**This is the step that breaks a clone on a new machine.** Every pin in
+`requirements.txt` was chosen and installed against CPython 3.11. `numpy==2.4.6` has no
+wheel for Python 3.15, so pip falls back to compiling numpy from source — which needs a
+recent compiler and fails with something like `NumPy requires GCC >= 9.3` before it ever
+reaches chromadb. Check before you install:
+
+```bash
+python --version        # want 3.11.x
+py -0                   # Windows: lists the Pythons installed on this machine
+```
+
+If 3.11 is not the default, make the virtualenv with it explicitly: `py -3.11 -m venv
+.venv` on Windows, or `python3.11 -m venv .venv` on Linux/macOS. 3.10 and 3.12 work as
+well in practice; 3.15 does not.
+
+### 2. Install the service
+
+```bash
+pip install -r requirements.txt
+```
+
+That installs the whole service — FastAPI, ChromaDB, `sentence-transformers`, PDF
+extraction, `faster-whisper`, `edge-tts`. Two things about it worth knowing in advance:
+
+* **`torch` is not in the file, and that is deliberate.** `sentence-transformers` requires
+  it and pip installs it for you — the CPU wheel on Windows and Linux, ~2 GB on disk. It
+  is left unpinned here because pinning one torch version would decide your CUDA or CPU
+  build for you. The container does pin it (see the `Dockerfile`, which installs the
+  CPU-only wheel from PyTorch's index; the default PyPI torch drags in several hundred MB
+  of CUDA a CPU box can neither use nor afford).
+* **`faster-whisper` is installed even if you never speak.** `src/stt_engine.py` imports
+  it at module load, so the package is required to start the service at all.
+  `HELIOS_VOICE=0` only skips *loading the Whisper weights*, not the dependency.
+
+If you also want the desktop overlay:
+
+```bash
+pip install -r requirements-desktop.txt   # httpx, websockets, sounddevice, pygame, PySide6
+```
+
+### 3. The model is not in this repo
+
+`llama3.2:3b` is 2.0 GB of weights, and HELIOS does not bundle them. Install
+[Ollama](https://ollama.com), then:
 
 ```bash
 ollama pull llama3.2:3b
-
-python -m venv .venv
-.venv\Scripts\activate                    # Windows   (source .venv/bin/activate on Linux/macOS)
-pip install -r requirements.txt           # the service
-pip install -r requirements-desktop.txt   # only if you want the desktop overlay too
-
-ollama serve                              # must already be running
+ollama serve                              # often already running as a background app
 ```
 
-Put at least one PDF in `papers/`, then start the service:
+No Ollama means no answers, and the service says so at boot rather than failing quietly —
+see [The two things that must be true for answers](#the-two-things-that-must-be-true-for-answers).
+A CPU-only laptop runs this model comfortably enough: expect a few seconds per answer.
+
+### 4. Put a PDF in `papers/`, or nothing is retrieved
+
+`.gitignore` keeps `papers/*.pdf` and all of `data/` out of the repo, so **a fresh clone
+starts with an empty library on purpose.** Your papers are the private part of this
+project. The service creates `data/` (and `papers/`, if you redirected it) on first start,
+and on an empty library it works fine — `GET /corpus` reports `{"documents": 0, "chunks":
+0}`, the page says *no papers yet*, and a question gets an answer with `grounded: false`.
+
+So add something before you ask anything:
 
 ```bash
-python -m web.app                         # http://127.0.0.1:5178
+cp /path/to/somepaper.pdf papers/       # then start the service
 ```
 
-Two ways to use it, in any order:
+or start the service first and drag the PDF onto the browser page, or:
 
-* **Browser** — open <http://127.0.0.1:5178>. Type a question, drag PDFs onto the page,
-  watch the corpus panels, click *Ask by voice* to speak a question through the browser
-  mic, toggle *Speak answers*.
-* **Overlay** — `python main.py`. Hands-free: say "helios", then the question.
+```bash
+curl -F "file=@somepaper.pdf" http://127.0.0.1:5178/upload
+```
 
-  | Flag | What it does |
-  |---|---|
-  | *(none)* | hands-free; the mic stays open and the wake gate decides what to answer |
-  | `--ptt` | push-to-talk: press Enter, then speak. The escape hatch for a noisy room |
-  | `--text` | typed mode; the mic never opens |
-  | `--no-hud` | no window. Combine with `--text` for a plain terminal |
+Only `.pdf`, max 25 MB, and it needs a text layer — a scan answers `422` with "If it is a
+scan it needs OCR first" instead of indexing an empty document.
 
-  The overlay reads `HELIOS_BASE_URL` (default `http://127.0.0.1:5178`) to find the
-  service. If it prints "Looking for HELIOS at …" and nothing else, the service is not up.
+### 5. Start the service, and read its startup lines
+
+```bash
+python -m web.app
+```
+
+A healthy boot prints:
+
+```
+HELIOS web service boot ...
+core ready in 6.3s -- 1 documents / 20 chunks
+model slots: 2 (wait up to 30s before a 503)
+listening on http://0.0.0.0:5178
+```
+
+The first start also downloads model weights, which is why it is slower than the ones
+after it: `all-MiniLM-L6-v2` (~90 MB) for retrieval, and `faster-whisper base.en` for
+`/voice`. Both land in `~/.cache/huggingface/hub`, outside the repo, and never get
+committed. Set `HF_HOME` if you want them somewhere else — but set it *outside* the
+project, because pointing it inside the repo puts several hundred MB of weights inside a
+directory git is watching.
+
+If the corpus is empty, `core ready in … 0 documents / 0 chunks` is correct, not a bug.
+
+### 6. Check it with three requests
+
+Before blaming the code, run these against the running service (they are the same checks
+from the shell; PowerShell's `Invoke-RestMethod` works too):
+
+```bash
+curl http://127.0.0.1:5178/healthz
+curl http://127.0.0.1:5178/stats
+curl -X POST http://127.0.0.1:5178/ask -H "Content-Type: application/json" \
+     -d '{"q":"what is in my papers?","channel":"web"}'
+```
+
+`/healthz` answers `{"ok":true,"service":"helios","port":5178}` once the core is built.
+`/stats` is the one call that tells you which part is broken:
+
+```json
+{"documents":1,"chunks":20,"model":"llama3.2:3b","model_url":"http://localhost:11434/api/chat",
+ "model_reachable":true,"model_provider":"ollama","voice_enabled":true,
+ "model_slots_free":2,"history_items":3,"clients":1,"uptime_seconds":41.2}
+```
+
+`documents: 0` → your corpus is empty; retrieval cannot help, so answers will be
+uncited. `model_reachable: false` → Ollama is not running, or `HELIOS_OLLAMA_URL` names
+the wrong place. Both true → ask a real question about a real paper.
+
+### 7. The browser page
+
+Open <http://127.0.0.1:5178> (`GET /` redirects to the page). Type a question, drag PDFs
+onto it, watch the corpus panels, click **Ask by voice** to speak a question through the
+browser mic, toggle **Speak answers**. Answers stream: you see the retrieval steps, then
+the answer, then a chip per cited passage that opens the passage itself.
+
+The browser mic needs a secure context. `http://127.0.0.1` counts as secure; a LAN IP like
+`http://192.168.1.20:5178` does not, and the mic will not open. That is a browser rule,
+not a HELIOS rule — see [Serving it to another person](#serving-it-to-another-person).
+
+### 8. The overlay
+
+```bash
+python main.py
+```
+
+Hands-free: say "helios", then the question.
+
+| Flag | What it does |
+|---|---|
+| *(none)* | hands-free; the mic stays open and the wake gate decides what to answer |
+| `--ptt` | push-to-talk: press Enter, then speak. The escape hatch for a noisy room |
+| `--text` | typed mode; the mic never opens |
+| `--no-hud` | no window. Combine with `--text` for a plain terminal |
+
+The overlay reads `HELIOS_BASE_URL` (default `http://127.0.0.1:5178`) to find the service.
+If it prints "Looking for HELIOS at …" and nothing else, the service is not up. It needs
+`requirements-desktop.txt`, and it needs the service to have Whisper loaded
+(`HELIOS_VOICE=1`, the default) for anything but `--text`.
+
+### Running it from PyCharm
+
+1. **File → Open** the cloned folder.
+2. **Settings → Project → Python Interpreter → Add Interpreter → Add Local Interpreter →
+   Select existing**, and point it at `.venv\Scripts\python.exe` — the one you made with
+   3.11. If instead you let PyCharm create the venv, create it with **Python 3.11**
+   selected in that same dialog; the interpreter PyCharm picks by default is whatever is
+   newest on your machine, which is the trap in step 1.
+3. Run **Run → Run …** on `web/app.py`, or on `main.py` for the overlay. Both have
+   `if __name__ == "__main__"` blocks that start them.
+4. **Run → Edit Configurations → Environment variables** is where `HELIOS_PORT`,
+   `HELIOS_VOICE` and friends go. There is no `.env` loader — see [Every variable you can
+   set](#every-variable-you-can-set).
 
 ### One process may open the corpus
 
@@ -115,7 +330,7 @@ checks at boot and says so out loud:
 
 ```
 WARNING: no model at http://localhost:11434/api/chat -- [WinError 10061] ...
-         retrieval still works; answers need HELIOS_OLLAMA_URL pointing at a live Ollama.
+         retrieval still works; answers need HELIOS_OLLAMA_URL pointing at a live model endpoint.
 ```
 
 A HELIOS with no model is a **degraded service, not a dead one**. Uploads, corpus,
@@ -134,7 +349,7 @@ Microsoft's servers. It is the only thing in the project that leaves your machin
 
 `.env.example` lists these with the same defaults. Nothing reads `.env` automatically —
 `export $(grep -v '^#' .env | xargs)`, `docker run --env-file .env`, or paste them into
-Render's Env panel.
+PyCharm's Run Configuration or Render's Env panel.
 
 ### Model
 
@@ -146,11 +361,11 @@ Render's Env panel.
 | `HELIOS_OLLAMA_TIMEOUT` | `120` | seconds before the call gives up |
 | `HELIOS_MODEL_API_KEY` | empty | Bearer key for an `openai`-dialect endpoint. Set it in the environment, never in a committed file |
 
-The provider switch is the free way to answer on a deployed instance. `llama3.2:3b` is
-2.0 GB of weights; a Render free instance gets 512 MB and Fly's free VM gets 256 MB, so
-no free container holds a model. `openai` is not a vendor — it is the dialect NVIDIA NIM,
-Groq, Cerebras, vLLM and LiteLLM all speak, and all of them have a free tier. The names
-`HELIOS_OLLAMA_*` keep the Ollama spelling so existing setups do not change.
+The provider switch is the way to point HELIOS at a hosted model instead of a local one.
+`openai` is not a vendor — it is the dialect NVIDIA NIM, Groq, Cerebras, vLLM and LiteLLM
+all speak. It exists because a container cannot hold `llama3.2:3b`; on your own machine
+the default is the right answer. The names `HELIOS_OLLAMA_*` keep the Ollama spelling so
+existing setups do not change.
 
 ### Service
 
@@ -340,7 +555,7 @@ Three admission controls, because there is one of everything:
 | `core.py` | `HeliosCore` = rag + tts + stt, and `answer()`. `load_stt=False` skips Whisper entirely (~150 MB). Emits the progress events the bus forwards |
 | `router.py` | `classify()` — keyword intent routing to `quit` / `chat` / `ingest` / `research`, with word-count guards so "what is a collision alert" is a question and not an indexing command. `strip_wake_word()` handles "hey helios,", "ok helios:" |
 | `rag_engine.py` | PDF text extraction (pypdf, falling back to pdfplumber), `clean_text()` for the usual extraction damage, sentence-level chunking with 30-word overlap, ChromaDB `PersistentClient` with cosine distance, `SentenceTransformer` on CPU. `score = 1.0 - distance`, filtered by `SCORE_THRESHOLD` |
-| `brain.py` | the Ollama call. `probe()` hits `<api_root>/api/tags` at boot, typed `ModelUnavailable`, translates `URLError`/`TimeoutError` into sentences |
+| `brain.py` | the model call. `probe()` hits `<api_root>/api/tags` at boot, typed `ModelUnavailable`, translates `URLError`/`TimeoutError` into sentences. An `openai`-dialect reply with empty `message.content` is read out of `message.reasoning` if it is there, and named as an empty answer if it is not — a reasoning model that spends the whole token ceiling thinking returns HTTP 200 and no text, which is otherwise invisible |
 | `stt_engine.py` | faster-whisper `base.en`, int8, CPU, with a domain hotword list — Whisper mis-decodes acronyms ("GRU" → "group"), so GRU/TCPA/Kalman/ChromaDB/… are seeded. Each utterance is transcribed once and that transcript serves both the wake decision and the query |
 | `wake_gate.py` | did they actually say "helios". No pretrained "hey helios" model exists, so it is keyword matching with an edit distance of 1 ("helius", "helyos" still count), restricted to the first 5 words, plus `looks_like_speech()` and a minimum utterance length |
 | `tts_engine.py` | edge-tts → mp3 bytes. The caller decides where they go |
@@ -361,11 +576,11 @@ Three admission controls, because there is one of everything:
 
 ## Things you can run to check it
 
-Most modules have a `__main__` self-test. No test framework, no fixtures, nothing to
+Every module has a `__main__` self-test. No test framework, no fixtures, nothing to
 install:
 
 ```bash
-python -m src.router           # 23 intent-routing cases, prints "N/23 routing cases correct"
+python -m src.router           # 23 intent-routing cases, prints "23/23 routing cases correct"
 python -m src.wake_gate        # wake matching against sample transcripts
 python -m src.brain            # probe() against whatever HELIOS_OLLAMA_URL points at
 python -m src.rag_engine       # chunk + index against papers/, prints chunk sizes
@@ -382,60 +597,52 @@ python -m compileall -q src web main.py serve.py
 `python -m src.core` is the fastest way to see whether the problem is your corpus or the
 model: it answers without HTTP, without Qt and without a websocket in the way.
 
+If a `python -m src.…` command fails at import with something about `numpy` or a compiler,
+that is the Python-version problem from [Clone it and make it work](#clone-it-and-make-it-work),
+not a bug in the module.
+
 ---
 
-## Deploying
+## The deployed prototype
 
-`Dockerfile` builds the **service only**. `render.yaml` is the matching Render Blueprint.
+There is a deployed instance of this repo at
+**<https://helios-dnph.onrender.com>**. Treat it as a **non-working prototype** of this
+project's deployed form — a record of what the free tier does to this design, not a way to
+use HELIOS. The image builds, the service boots, `GET /healthz` passes and the web page
+loads. It does not answer.
 
-The image installs the CPU torch wheel from PyTorch's index (the default PyPI torch drags
-in several hundred MB of CUDA a CPU container can neither use nor afford), pre-downloads
-`all-MiniLM-L6-v2` so a cold start is not also a download, copies `src/ web/ papers/
-serve.py`, makes `/app/data` world-writable, and runs `python serve.py`. It contains no
-overlay, no PySide6, no microphone, and **no model**.
-
-`serve.py` exists because Render hands your container a `PORT` and the app reads
-`HELIOS_PORT`. It maps one to the other, then starts one uvicorn worker — two workers
-means two processes fighting over the corpus sqlite.
-
-### Read these three before you click Deploy
+Why it does not answer, in the order the problems show up:
 
 1. **The free tier is 512 MB.** A HELIOS service with Whisper loaded sits near 1.7 GB of
    private memory on this laptop. `HELIOS_VOICE=0` (the Blueprint default) drops Whisper,
    but ChromaDB + the embedding model + Python is still not a 512 MB thing on a good day.
-   Start on `plan: free` to prove the deploy works; expect the first real answer to need a
-   paid plan.
+   Deploys died here more than once.
 2. **A Render container cannot reach your laptop.** `localhost:11434` inside the container
    is the container. Render also cannot receive traffic from a private network, so "just
-   use my Ollama" does not cross the boundary. Deployed answers need `HELIOS_OLLAMA_URL`
-   pointing at an Ollama the container can genuinely reach — or the deploy runs
-   retrieval-only and answers stay on your machine.
+   use my Ollama" does not cross the boundary. Deployed answers need
+   `HELIOS_OLLAMA_URL` pointing at a model endpoint the container can genuinely reach.
 3. **The filesystem is thrown away, and the corpus starts empty.** Every restart wipes
-   `data/` and any PDF you uploaded. And because `.gitignore` keeps `papers/*.pdf` out of
-   the repo, a hosted build has no PDFs to bake in — `GET /corpus` reports zero documents
-   until someone uploads one. That is the honest shape of a free deploy, not a broken one.
-   Render's Persistent Disk fixes both, and it is not on the free plan.
+   `data/` and any PDF uploaded. And because `.gitignore` keeps `papers/*.pdf` out of the
+   repo, a hosted build has no PDFs to bake in — `GET /corpus` reports zero documents
+   until someone uploads one. Render's Persistent Disk fixes this, and it is not on the
+   free plan.
+4. **It sleeps.** The first hit after ~15 idle minutes takes 30–60 s while ChromaDB and
+   the embedding model load again.
 
-So the deploy that works today is: retrieval, uploads and the web UI on Render; answers on
-a machine that has a model, or on a bigger plan with a model endpoint the container can
-reach.
+`Dockerfile` builds the **service only**: it installs the CPU torch wheel from PyTorch's
+index, pre-downloads `all-MiniLM-L6-v2` so a cold start is not also a download, copies
+`src/ web/ papers/ serve.py`, makes `/app/data` world-writable, and runs `python
+serve.py`. It contains no overlay, no PySide6, no microphone, and **no model**.
+`render.yaml` is the matching Render Blueprint. `ollama/` holds a separate Ollama image
+(`fly.toml` + `Dockerfile`) that was meant to be the model the container could reach; it
+needs a paid VM, because 2.0 GB of weights do not fit in a free one.
 
-### Deploying to Render
-
-1. Push the repo to GitHub.
-2. Render → New → Blueprint, pick the repo. It reads `render.yaml`.
-3. Watch the build log; the service must pass `GET /healthz`.
-4. Open the URL. The first hit after ~15 idle minutes takes 30–60 s while ChromaDB and the
-   embedding model load again — that is spin-up, not a bug.
-5. Upload something, ask a question, then redeploy and check whether it is still there
-   (it will not be, on the free plan).
-
-### Keeping the corpus between restarts
-
-`render.yaml` carries a commented `disk:` block. Render attaches Persistent Disks to
-**paid** services only ($0.25/GB/month); on `plan: free` the key is refused. If you use
-one, mount a *subdirectory* — Render forbids mounting exactly at `/`, `/opt`, `/home`,
-`/etc` and a few others — and then point both stores inside it:
+If you want to try the deploy yourself: push the repo, Render → New → Blueprint, watch the
+build log, and expect the retrieval-only shape described above. `render.yaml` carries a
+commented `disk:` block — Render attaches Persistent Disks to **paid** services only
+($0.25/GB/month) and refuses the key on `plan: free`. If you use one, mount a
+*subdirectory* (Render forbids mounting exactly at `/`, `/opt`, `/home`, `/etc` and a few
+others) and point both stores inside it:
 
 ```yaml
 disk:
@@ -451,6 +658,8 @@ Two cautions before you pay: upload something disposable first and check it surv
 redeploy (if the mount did not bind, the service wrote to the ephemeral layer). And a disk
 belongs to the whole service, not to one instance — it carries a single `chroma.sqlite3`,
 so it does not unlock a second replica. Do not point a second web service at the same disk.
+
+**The working deployment is your laptop.** That is what the steps above are for.
 
 ---
 
@@ -499,38 +708,8 @@ of this project:
 `.dockerignore` keeps the same things out of the build context, so a deploy never uploads
 your corpus or your history inside an image.
 
----
-
-## Repo layout
-
-```
-main.py                  the overlay: mic + window, a client of the service
-serve.py                 container entry point: PORT -> HELIOS_PORT, one worker
-src/
-  core.py                one core: rag + tts + stt, answer(), the progress events
-  router.py              intent routing: quit / chat / ingest / research
-  rag_engine.py          PDF extract, chunk, embed, ChromaDB
-  brain.py               the model call, probe(), ModelUnavailable
-  config.py              every tunable, env-overridable
-  stt_engine.py          faster-whisper base.en, int8, CPU, hotwords
-  wake_gate.py           did the user actually say "helios"
-  tts_engine.py          edge-tts -> mp3 bytes
-  hud.py                 the PySide6 window: pill, 16-bar meter
-  audio_listener.py      sounddevice capture + VAD
-  speaker.py             pygame playback
-  state_bridge.py        bus frames -> HUD state
-web/
-  app.py                 the service: 12 API routes + GET / + /events websocket
-  client.py              what the overlay uses to talk to the service
-  bus.py                 event fan-out, bounded per-client queues
-  store.py               history.sqlite3
-  static/                the browser client: index.html, app.js, helios.css
-papers/                  where you drop PDFs        (gitignored contents, kept directory)
-data/                    ChromaDB + history         (gitignored, never committed)
-requirements.txt         the service
-requirements-desktop.txt the overlay (PySide6, sounddevice, pygame, httpx, websockets)
-Dockerfile  render.yaml  .dockerignore  .env.example
-```
+The consequence for a clone is stated once and applies everywhere in this file: **a new
+checkout has no papers, no index and no history, and that is what protects yours.**
 
 ---
 
@@ -547,6 +726,8 @@ Dockerfile  render.yaml  .dockerignore  .env.example
 * **No auth, no multi-user, no per-user corpus.** By design, for a private network.
 * **`papers/` is not seeded in the repo.** A fresh clone starts with an empty library on
   purpose — see [What is not in the repo](#what-is-not-in-the-repo-and-why).
+* **Pinned against Python 3.11.** The pins resolve and run there. 3.10 and 3.12 work in
+  practice; 3.15 does not install `numpy==2.4.6` at all.
 * **Not tested on Linux or macOS.** Everything here was built and measured on Windows;
   `serve.py` and the Dockerfile target Linux, but only the container's first build will
   tell you what that really means.
