@@ -77,7 +77,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from src.brain import ModelUnavailable, probe
-from src.config import OLLAMA_MODEL, OLLAMA_URL, PAPERS_DIR
+from src.config import MODEL_PROVIDER, OLLAMA_MODEL, OLLAMA_URL, PAPERS_DIR
 from src.core import Answer, HeliosCore, wav_to_samples
 from src.wake_gate import find_wake, looks_like_speech
 from web.bus import EventBus
@@ -204,9 +204,14 @@ async def lifespan(app: FastAPI):
     state.model_probe = probe()
     if not state.model_probe["reachable"]:
         print(f"WARNING: no model at {OLLAMA_URL} -- {state.model_probe['error']}")
-        print("         retrieval still works; answers need HELIOS_OLLAMA_URL pointing at a live Ollama.")
+        print("         retrieval still works; answers need HELIOS_OLLAMA_URL pointing at a live model endpoint.")
     elif not state.model_probe.get("model_present"):
         print(f"WARNING: {OLLAMA_MODEL} is not in {OLLAMA_URL} (has: {', '.join(state.model_probe['models'])})")
+    elif state.model_probe.get("note"):
+        # Reachable, key accepted, but this provider has no model listing -- so the name
+        # is unverified rather than wrong. Worth one line, because a typo in
+        # HELIOS_OLLAMA_MODEL is invisible here and shows up later as a 401 on /ask.
+        print(f"NOTE: {state.model_probe['note']}")
 
     stats = state.core.stats()
     took = time.perf_counter() - boot_started
@@ -776,6 +781,9 @@ async def stats() -> dict:
         # question should be able to say why, in the same call that gave it the other tiles.
         "model_url": OLLAMA_URL,
         "model_reachable": state.model_probe.get("reachable", False),
+        # Which dialect that URL speaks. A reader debugging a 503 needs to know whether
+        # the URL is missing a Bearer key or the endpoint is missing the path.
+        "model_provider": MODEL_PROVIDER,
     }
 
 

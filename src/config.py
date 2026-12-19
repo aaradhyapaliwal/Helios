@@ -27,6 +27,18 @@ OLLAMA_URL = os.environ.get("HELIOS_OLLAMA_URL", "http://localhost:11434/api/cha
 OLLAMA_MODEL = os.environ.get("HELIOS_OLLAMA_MODEL", "llama3.2:3b")
 OLLAMA_TIMEOUT_SECONDS = float(os.environ.get("HELIOS_OLLAMA_TIMEOUT", "120"))
 
+# Which dialect the endpoint speaks. "ollama" is /api/chat with the reply at
+# message.content. "openai" is /v1/chat/completions with the reply at
+# choices[0].message.content and a Bearer key -- the shape Groq, NVIDIA NIM and
+# Cerebras all use. Free hosted inference is the practical way to get a model on a
+# Render container, because the free tiers of Fly and Render cannot hold a 3B model:
+# a Render free instance is 512 MB and a Fly free VM is 256 MB, and llama3.2:3b is
+# 2.0 GB. The default stays "ollama" so a laptop with a local Ollama needs nothing
+# new set, and nothing about the retrieval path changes under either provider.
+MODEL_PROVIDER = os.environ.get("HELIOS_MODEL_PROVIDER", "ollama").strip().lower()
+# Read from the environment, never from a committed file: this is the credential.
+MODEL_API_KEY = os.environ.get("HELIOS_MODEL_API_KEY", "")
+
 EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 COLLECTION_NAME = "helios_papers"
 
