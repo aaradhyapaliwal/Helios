@@ -35,9 +35,9 @@ OLLAMA_TIMEOUT_SECONDS = float(os.environ.get("HELIOS_OLLAMA_TIMEOUT", "120"))
 # a Render free instance is 512 MB and a Fly free VM is 256 MB, and llama3.2:3b is
 # 2.0 GB. The default stays "ollama" so a laptop with a local Ollama needs nothing
 # new set, and nothing about the retrieval path changes under either provider.
-MODEL_PROVIDER = os.environ.get("HELIOS_MODEL_PROVIDER", "ollama").strip().lower()
+MODEL_PROVIDER = str(os.environ.get("HELIOS_MODEL_PROVIDER", "ollama")).strip().lower()
 # Read from the environment, never from a committed file: this is the credential.
-MODEL_API_KEY = os.environ.get("HELIOS_MODEL_API_KEY", "")
+MODEL_API_KEY = str(os.environ.get("HELIOS_MODEL_API_KEY", ""))
 
 EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 COLLECTION_NAME = "helios_papers"
