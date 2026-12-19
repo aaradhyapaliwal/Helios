@@ -467,7 +467,7 @@ large folder would sit on an answer slot long enough to look like the assistant 
 |---|---|
 | `GET /history?limit=50` | `{"items": [...], "total", "limit"}` — newest first; `limit` is clamped to 1..500; `total` is the whole table |
 | `DELETE /history?confirm=true` | `{"removed": n}` — `400` without `confirm` |
-| `GET /stats` | `documents`, `chunks`, `model`, `uptime_seconds`, `clients`, `model_slots_total`, `model_slots_free`, `events_dropped`, `history_items`, `followup_open`, `voice_enabled`, `model_url`, `model_reachable` |
+| `GET /stats` | `documents`, `chunks`, `model`, `model_url`, `model_reachable`, `model_provider`, `uptime_seconds`, `clients`, `model_slots_total`, `model_slots_free`, `events_dropped`, `history_items`, `followup_open`, `voice_enabled` |
 | `GET /healthz` | `{"ok": true, "service": "helios", "port": 5178}` — the deploy health check |
 | `GET /` | redirects to `/static/index.html` |
 
