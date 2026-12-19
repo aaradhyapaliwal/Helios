@@ -11,6 +11,9 @@
 #   * the model is NOT in here. HELIOS_OLLAMA_URL points outside the container, and a
 #     Render container cannot reach your laptop. If you leave the var unset, retrieval
 #     and uploads work and /ask answers 503 saying which URL it tried.
+#   * do not try to self-host the model on a free plan. llama3.2:3b is 2.0 GB on disk; a
+#     Render free instance gets 512 MB and Fly's free VM gets 256 MB. The way to get
+#     answers for free is to call someone else's GPU -- the four vars below.
 
 services:
   - type: web
@@ -28,13 +31,22 @@ services:
         value: "20"
       - key: HELIOS_OLLAMA_TIMEOUT
         value: "60"
-      # Point this at an Ollama this container can actually connect to. Your laptop's
-      # localhost:11434 is not one, and a Render container cannot be reached FROM a
-      # private network either. Leave commented to run retrieval-only.
+      # Point this at a model endpoint this container can actually connect to. Your
+      # laptop's localhost:11434 is not one, and a Render container cannot be reached FROM
+      # a private network either. Leave the block commented to run retrieval-only.
+      #
+      # The free shape that works: a hosted inference API, with the chat endpoint spelled
+      # out in full (HELIOS_OLLAMA_URL must end in the path, not just the host).
+      # HELIOS_MODEL_API_KEY holds the credential, so it uses Render's `sync: false` --
+      # the value is entered once in the dashboard and is not stored in this repo.
+      # - key: HELIOS_MODEL_PROVIDER
+      #   value: "openai"
       # - key: HELIOS_OLLAMA_URL
-      #   value: "http://YOUR-REMOTE-OLLAMA-HOST:11434/api/chat"
+      #   value: "https://integrate.api.nvidia.com/v1/chat/completions"
       # - key: HELIOS_OLLAMA_MODEL
-      #   value: "llama3.2:3b"
+      #   value: "meta/llama-3.2-3b-instruct"
+      # - key: HELIOS_MODEL_API_KEY
+      #   sync: false
 
     # Render's Persistent Disk, if you want the corpus to survive a restart. Render
     # attaches disks to PAID instances only, so on `plan: free` this key is refused --

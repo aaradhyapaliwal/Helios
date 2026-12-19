@@ -99,13 +99,15 @@ overlay builds no engine of its own — it stopped having one when the service g
 
 ## The two things that must be true for answers
 
-`src/config.py` reads three variables that decide whether HELIOS can answer at all:
+`src/config.py` reads the variables that decide whether HELIOS can answer at all:
 
 | Variable | Default | What it is |
 |---|---|---|
-| `HELIOS_OLLAMA_URL` | `http://localhost:11434/api/chat` | where the language model lives |
+| `HELIOS_MODEL_PROVIDER` | `ollama` | which dialect the endpoint speaks: `ollama` or `openai` |
+| `HELIOS_OLLAMA_URL` | `http://localhost:11434/api/chat` | where the language model lives, **path included** |
 | `HELIOS_OLLAMA_MODEL` | `llama3.2:3b` | which model at that URL |
 | `HELIOS_OLLAMA_TIMEOUT` | `120` | seconds before HELIOS gives up on it |
+| `HELIOS_MODEL_API_KEY` | empty | the Bearer credential, only for `openai` |
 
 The model is **not inside** this repo and not inside the container. On your laptop
 `localhost:11434` is Ollama and it just works. Anywhere else it is a lie — so the service
@@ -138,9 +140,17 @@ Render's Env panel.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `HELIOS_OLLAMA_URL` | `http://localhost:11434/api/chat` | the model endpoint |
+| `HELIOS_MODEL_PROVIDER` | `ollama` | `ollama` posts `/api/chat` and reads the answer from `message.content`; `openai` posts `/v1/chat/completions`, sends `Authorization: Bearer`, reads `choices[0].message.content` |
+| `HELIOS_OLLAMA_URL` | `http://localhost:11434/api/chat` | the model endpoint, full path. For `openai` it ends in `/v1/chat/completions` |
 | `HELIOS_OLLAMA_MODEL` | `llama3.2:3b` | model name sent to it |
 | `HELIOS_OLLAMA_TIMEOUT` | `120` | seconds before the call gives up |
+| `HELIOS_MODEL_API_KEY` | empty | Bearer key for an `openai`-dialect endpoint. Set it in the environment, never in a committed file |
+
+The provider switch is the free way to answer on a deployed instance. `llama3.2:3b` is
+2.0 GB of weights; a Render free instance gets 512 MB and Fly's free VM gets 256 MB, so
+no free container holds a model. `openai` is not a vendor — it is the dialect NVIDIA NIM,
+Groq, Cerebras, vLLM and LiteLLM all speak, and all of them have a free tier. The names
+`HELIOS_OLLAMA_*` keep the Ollama spelling so existing setups do not change.
 
 ### Service
 

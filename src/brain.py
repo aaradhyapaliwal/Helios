@@ -91,15 +91,21 @@ def _chat_prefix() -> str:
     questions perfectly well.
     """
     if MODEL_PROVIDER == "openai":
-        return OLLAMA_URL.rsplit("/chat/completions", 1)[0]
+        if "/chat/completions" in OLLAMA_URL:
+            return OLLAMA_URL.rsplit("/chat/completions", 1)[0]
+        return OLLAMA_URL.rstrip("/")
     return OLLAMA_URL.rsplit("/chat", 1)[0]
 
 
 def _listing_url() -> str:
     """The provider's "which models do you have" endpoint, derived from the chat one."""
+    prefix = _chat_prefix()
     if MODEL_PROVIDER == "openai":
-        return f"{_chat_prefix()}/models"
-    return f"{_chat_prefix()}/tags"
+        # Some providers want /v1/models, some want /models. We try to be helpful.
+        if prefix.endswith("/v1"):
+            return f"{prefix}/models"
+        return f"{prefix.rstrip('/')}/v1/models" if "api.groq.com" in prefix else f"{prefix.rstrip('/')}/models"
+    return f"{prefix}/tags"
 
 
 def probe(timeout: float = 3.0) -> dict:
@@ -186,6 +192,9 @@ def ask(
             "User-Agent": "HELIOS/1.0",
             "Authorization": f"Bearer {MODEL_API_KEY}",
         }
+        url = OLLAMA_URL
+        if "/chat/completions" not in url:
+            url = f"{url.rstrip('/')}/chat/completions"
     else:
         payload = {
             "model": model,
@@ -197,11 +206,12 @@ def ask(
             "Content-Type": "application/json",
             "User-Agent": "HELIOS/1.0",
         }
+        url = OLLAMA_URL
         if MODEL_API_KEY:
             headers["Authorization"] = f"Bearer {MODEL_API_KEY}"
 
     request = urllib.request.Request(
-        OLLAMA_URL,
+        url,
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
     )

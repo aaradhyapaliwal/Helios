@@ -294,15 +294,13 @@ def _model_guard() -> None:
     if state.model_probe.get("reachable") and state.model_probe.get("model_present", True):
         return
     state.model_probe = probe()
-    if state.model_probe.get("reachable") and state.model_probe.get("model_present", True):
-        return
     if state.model_probe.get("reachable"):
-        detail = (
-            f"{OLLAMA_MODEL} is not available at {OLLAMA_URL}. "
-            f"That endpoint has: {', '.join(state.model_probe['models']) or 'no models'}."
-        )
-    else:
-        detail = f"no model reachable at {OLLAMA_URL} ({state.model_probe['error']})."
+        # Even if model_present is False, we proceed. The model name might be slightly
+        # different in the listing, or the provider might not list all available models.
+        # If the name is truly wrong, the ask() call will fail with a descriptive 401/404.
+        return
+
+    detail = f"no model reachable at {OLLAMA_URL} ({state.model_probe.get('error', 'unknown error')})."
     raise HTTPException(
         status_code=503,
         detail=f"{detail} Retrieval and uploads still work; only answers need the model.",
@@ -453,6 +451,14 @@ async def ask_stream(body: AskRequest) -> StreamingResponse:
 
             result = await worker
             yield _sse({"seq": state.bus.next_seq(), "event": "done", "data": result.to_dict()})
+        except Exception as exc:
+            # We catch everything so the stream carries the error instead of just dying.
+            error_data = {
+                "seq": state.bus.next_seq() if state.bus else 0,
+                "event": "error",
+                "data": {"message": str(exc)},
+            }
+            yield _sse(error_data)
         finally:
             # Runs on the normal end, on an exception mid-stream, and on the client
             # hanging up (Starlette closes the generator, which throws here).
