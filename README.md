@@ -54,23 +54,6 @@ about what was asked or answer from different copies of the library. Both client
 
 ---
 
-## Contents
-
-* [Structure](#structure)
-* [Clone it and make it work](#clone-it-and-make-it-work)
-* [The two things that must be true for answers](#the-two-things-that-must-be-true-for-answers)
-* [Every variable you can set](#every-variable-you-can-set)
-* [The API](#the-api)
-* [The event stream](#the-event-stream)
-* [How it works, module by module](#how-it-works-module-by-module)
-* [Things you can run to check it](#things-you-can-run-to-check-it)
-* [The deployed prototype](#the-deployed-prototype)
-* [Serving it to another person](#serving-it-to-another-person)
-* [What is not in the repo, and why](#what-is-not-in-the-repo-and-why)
-* [Known limits, stated plainly](#known-limits-stated-plainly)
-
----
-
 ## Structure
 
 ```
@@ -110,7 +93,7 @@ ollama/                  a separate, optional Ollama container (Dockerfile + fly
 
 ## Clone it and make it work
 
-Nine commands, plus one PDF. Tested from a clean checkout, so the order below is the
+Seven commands, plus one PDF. Tested from a clean checkout, so the order below is the
 order that works — and the failures are written down rather than assumed away.
 
 ```bash
@@ -162,9 +145,10 @@ extraction, `faster-whisper`, `edge-tts`. Two things about it worth knowing in a
   build for you. The container does pin it (see the `Dockerfile`, which installs the
   CPU-only wheel from PyTorch's index; the default PyPI torch drags in several hundred MB
   of CUDA a CPU box can neither use nor afford).
-* **`faster-whisper` is installed even if you never speak.** `src/stt_engine.py` imports
-  it at module load, so the package is required to start the service at all.
-  `HELIOS_VOICE=0` only skips *loading the Whisper weights*, not the dependency.
+* **`faster-whisper` is installed even if you never speak.** `src/core.py` imports
+  `src/stt_engine.py`, which imports `faster_whisper` at module load, so the package is
+  required to start the service at all. `HELIOS_VOICE=0` only skips *loading the Whisper
+  weights*, not the dependency.
 
 If you also want the desktop overlay:
 
@@ -189,10 +173,11 @@ A CPU-only laptop runs this model comfortably enough: expect a few seconds per a
 ### 4. Put a PDF in `papers/`, or nothing is retrieved
 
 `.gitignore` keeps `papers/*.pdf` and all of `data/` out of the repo, so **a fresh clone
-starts with an empty library on purpose.** Your papers are the private part of this
-project. The service creates `data/` (and `papers/`, if you redirected it) on first start,
-and on an empty library it works fine — `GET /corpus` reports `{"documents": 0, "chunks":
-0}`, the page says *no papers yet*, and a question gets an answer with `grounded: false`.
+starts with an empty library on purpose** — your papers are the private part of this
+project, and a new checkout has no index and no history either. The service creates `data/`
+(and `papers/`, if you redirected it) on first start. An empty library is not a bug: the
+boot line reads `0 documents / 0 chunks`, `GET /corpus` reports zero, and a question gets
+an uncited answer.
 
 So add something before you ask anything:
 
@@ -230,8 +215,6 @@ after it: `all-MiniLM-L6-v2` (~90 MB) for retrieval, and `faster-whisper base.en
 committed. Set `HF_HOME` if you want them somewhere else — but set it *outside* the
 project, because pointing it inside the repo puts several hundred MB of weights inside a
 directory git is watching.
-
-If the corpus is empty, `core ready in … 0 documents / 0 chunks` is correct, not a bug.
 
 ### 6. Check it with three requests
 
@@ -576,7 +559,7 @@ Three admission controls, because there is one of everything:
 
 ## Things you can run to check it
 
-Every module has a `__main__` self-test. No test framework, no fixtures, nothing to
+Most modules carry a `__main__` self-test. No test framework, no fixtures, nothing to
 install:
 
 ```bash
@@ -637,27 +620,13 @@ serve.py`. It contains no overlay, no PySide6, no microphone, and **no model**.
 (`fly.toml` + `Dockerfile`) that was meant to be the model the container could reach; it
 needs a paid VM, because 2.0 GB of weights do not fit in a free one.
 
-If you want to try the deploy yourself: push the repo, Render → New → Blueprint, watch the
-build log, and expect the retrieval-only shape described above. `render.yaml` carries a
-commented `disk:` block — Render attaches Persistent Disks to **paid** services only
-($0.25/GB/month) and refuses the key on `plan: free`. If you use one, mount a
-*subdirectory* (Render forbids mounting exactly at `/`, `/opt`, `/home`, `/etc` and a few
-others) and point both stores inside it:
-
-```yaml
-disk:
-  name: helios-data
-  mountPath: /opt/helios
-  sizeGB: 10
-envVars:
-  - {key: HELIOS_DATA_DIR,  value: /opt/helios/chroma}
-  - {key: HELIOS_PAPERS_DIR, value: /opt/helios/papers}
-```
-
-Two cautions before you pay: upload something disposable first and check it survives a
-redeploy (if the mount did not bind, the service wrote to the ephemeral layer). And a disk
-belongs to the whole service, not to one instance — it carries a single `chroma.sqlite3`,
-so it does not unlock a second replica. Do not point a second web service at the same disk.
+To try it yourself: push the repo, Render → New → Blueprint, and expect the
+retrieval-only shape above. `render.yaml` explains each of these in comments next to the
+variable it hurts, including a commented `disk:` block for Render's Persistent Disk — which
+is **paid only** ($0.25/GB/month), refuses the key on `plan: free`, must be mounted at a
+subdirectory rather than at `/` or `/opt` itself, and carries one `chroma.sqlite3` for the
+whole service, so it never unlocks a second replica. Test a mount with a disposable upload
+before you pay for it.
 
 **The working deployment is your laptop.** That is what the steps above are for.
 
@@ -705,11 +674,12 @@ of this project:
 | `*.wav`, `*.mp3` | mic-test and `/voice` debugging output. Regenerates on demand |
 | Hugging Face caches | `all-MiniLM-L6-v2` and `base.en` download weights on first use. They land in your user directory by default — but the moment anyone sets `HF_HOME` or `HOME` inside the project, several hundred MB of weights appear inside the repo |
 
-`.dockerignore` keeps the same things out of the build context, so a deploy never uploads
-your corpus or your history inside an image.
-
-The consequence for a clone is stated once and applies everywhere in this file: **a new
-checkout has no papers, no index and no history, and that is what protects yours.**
+`.dockerignore` keeps `data/`, `.venv/` and the recordings out of the build context, so a
+deploy never carries your index or your history inside an image. It does **not** ignore
+`papers/*.pdf`, because `Dockerfile` copies that directory on purpose — building locally
+from your own working copy puts your actual PDFs into the image. On a hosted build the
+context is the GitHub repo, where those PDFs never landed, which is why a deployed corpus
+starts empty.
 
 ---
 
