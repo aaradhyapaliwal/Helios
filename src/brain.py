@@ -26,7 +26,13 @@ import json
 import urllib.error
 import urllib.request
 
-from src.config import OLLAMA_MODEL, OLLAMA_TIMEOUT_SECONDS, OLLAMA_URL
+from src.config import (
+    MODEL_API_KEY,
+    MODEL_PROVIDER,
+    OLLAMA_MODEL,
+    OLLAMA_TIMEOUT_SECONDS,
+    OLLAMA_URL,
+)
 
 MODEL = OLLAMA_MODEL  # re-export: config.py owns the value
 
@@ -74,21 +80,69 @@ class ModelUnavailable(RuntimeError):
     """
 
 
+def _chat_prefix() -> str:
+    """The endpoint without the chat method -- which is where the listing hangs instead.
+
+    Ollama's chat is /api/chat and its listing is /api/tags; the OpenAI dialect's chat is
+    /v1/chat/completions and its listing is /v1/models. Both listings sit one method away
+    from the chat call on the same prefix, so dropping the method and re-hanging the
+    listing keeps whatever came before it, including a proxy mounted under its own subpath.
+    Cut the wrong segment and the probe reports a 404 against a provider that answers
+    questions perfectly well.
+    """
+    if MODEL_PROVIDER == "openai":
+        return OLLAMA_URL.rsplit("/chat/completions", 1)[0]
+    return OLLAMA_URL.rsplit("/chat", 1)[0]
+
+
+def _listing_url() -> str:
+    """The provider's "which models do you have" endpoint, derived from the chat one."""
+    if MODEL_PROVIDER == "openai":
+        return f"{_chat_prefix()}/models"
+    return f"{_chat_prefix()}/tags"
+
+
 def probe(timeout: float = 3.0) -> dict:
     """Is there a model, and which one. Cheap enough to call at boot.
 
-    Hits GET /api/tags on the same host the chat endpoint is on. The answer goes into
+    Hits the provider's model listing on the same host the chat endpoint is on --
+    /api/tags for Ollama, /v1/models for the OpenAI dialect. The answer goes into
     GET /stats so a reader can see the configured endpoint rather than guessing whether
     HELIOS is down or just cut off from its model.
-    """
-    api_root = OLLAMA_URL.rsplit("/api/", 1)[0]
-    try:
-        with urllib.request.urlopen(f"{api_root}/api/tags", timeout=timeout) as response:
-            data = json.loads(response.read().decode("utf-8"))
-    except Exception as exc:  # noqa: BLE001 -- the whole point is to not raise
-        return {"reachable": False, "url": OLLAMA_URL, "error": str(exc), "models": []}
 
-    names = [m.get("name", "") for m in data.get("models", [])]
+    A hosted provider with no model listing is not the same as a model that is missing.
+    A 404 there means "I cannot list", so model_present reports True and the real test
+    becomes the question itself; reporting False would 503 every ask on a provider that
+    answers questions perfectly well.
+    """
+    url = _listing_url()
+    headers = {
+        "User-Agent": "HELIOS/1.0",
+        "Authorization": f"Bearer {MODEL_API_KEY}"
+    } if MODEL_API_KEY else {"User-Agent": "HELIOS/1.0"}
+    try:
+        request = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if MODEL_PROVIDER == "openai" and exc.code in (404, 405):
+            return {
+                "reachable": True,
+                "url": OLLAMA_URL,
+                "models": [],
+                "model_present": True,
+                "note": f"{url} returned {exc.code}: this provider does not list models, so the model name was not verified.",
+            }
+        return {
+            "reachable": False,
+            "url": OLLAMA_URL,
+            "error": f"HTTP {exc.code} at {url} (check your API key and URL)",
+            "models": []
+        }
+    except Exception as exc:  # noqa: BLE001 -- the whole point is to not raise
+        return {"reachable": False, "url": OLLAMA_URL, "error": f"{type(exc).__name__}: {exc}", "models": []}
+
+    names = [m.get("name", "") or m.get("id", "") for m in data.get("models", data.get("data", []))]
     return {
         "reachable": True,
         "url": OLLAMA_URL,
@@ -104,29 +158,65 @@ def ask(
     system_prompt: str = SYSTEM_PROMPT,
     num_predict: int = 200,
 ) -> str:
+    """One question in, one answer out, in whichever dialect the endpoint speaks.
+
+    The two providers agree on almost everything -- a model name, a messages list, a
+    token ceiling -- and disagree on three things: where the messages go, what the token
+    ceiling is called, and where the answer sits in the reply. Both are built here so
+    callers (src/core.py) never learn which provider is configured.
+    """
     user_prompt = query
     if context:
         user_prompt = f"Context from indexed documents:\n{context}\n\nQuestion: {query}"
 
-    payload = {
-        "model": model,
-        "stream": False,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "options": {"temperature": 0.3, "num_predict": num_predict},
-    }
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+
+    if MODEL_PROVIDER == "openai":
+        payload = {
+            "model": model,
+            "messages": messages,
+            "temperature": 0.3,
+            "max_tokens": num_predict,
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "HELIOS/1.0",
+            "Authorization": f"Bearer {MODEL_API_KEY}",
+        }
+    else:
+        payload = {
+            "model": model,
+            "stream": False,
+            "messages": messages,
+            "options": {"temperature": 0.3, "num_predict": num_predict},
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "HELIOS/1.0",
+        }
+        if MODEL_API_KEY:
+            headers["Authorization"] = f"Bearer {MODEL_API_KEY}"
 
     request = urllib.request.Request(
         OLLAMA_URL,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
     )
 
     try:
         with urllib.request.urlopen(request, timeout=OLLAMA_TIMEOUT_SECONDS) as response:
             data = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # A 401 with the key set correctly usually means the model name is not one this
+        # account may call, which reads nothing like an auth failure unless it is named.
+        body = exc.read().decode("utf-8", "replace")[:300]
+        raise ModelUnavailable(
+            f"the model endpoint at {OLLAMA_URL} refused with HTTP {exc.code}: {body}. "
+            f"Check HELIOS_MODEL_API_KEY and that {OLLAMA_MODEL} is a model this account can call."
+        ) from exc
     except urllib.error.URLError as exc:
         raise ModelUnavailable(
             f"cannot reach the model at {OLLAMA_URL}: {exc.reason}. "
@@ -138,10 +228,16 @@ def ask(
             f"(HELIOS_OLLAMA_TIMEOUT to change it)."
         ) from exc
 
-    try:
-        content = data["message"]["content"]
-    except (KeyError, TypeError) as exc:
-        raise ModelUnavailable(f"unexpected reply from {OLLAMA_URL}: {data!r:.200}") from exc
+    if MODEL_PROVIDER == "openai":
+        try:
+            content = data["choices"][0]["message"]["content"]
+        except (KeyError, TypeError, IndexError) as exc:
+            raise ModelUnavailable(f"unexpected reply from {OLLAMA_URL}: {data!r:.200}") from exc
+    else:
+        try:
+            content = data["message"]["content"]
+        except (KeyError, TypeError) as exc:
+            raise ModelUnavailable(f"unexpected reply from {OLLAMA_URL}: {data!r:.200}") from exc
 
     return content.strip()
 
